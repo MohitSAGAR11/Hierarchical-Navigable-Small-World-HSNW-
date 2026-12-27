@@ -1,4 +1,40 @@
-# HNSW — Hierarchical Navigable Small World
+# HNSW from scratch
+
+**The search method inside vector databases like Qdrant and pgvector, built step by step in Python and NumPy.**
+
+<p align="center">
+  <a href="https://cdn.jsdelivr.net/gh/MohitSAGAR11/Hierarchical-Navigable-Small-World-HSNW-@e2990888e621b89851d620cff92dd86db9251262/assets/demo.mp4">
+    <img src="assets/demo.gif" alt="Animated demo. Find the closest of 10,000 dots. Walking from dot to dot on one map checks 497 dots. With sparser maps stacked on top, the search takes long jumps first and checks 122. On average that is 497 checks against 121, and 299 of 300 answers right against 300 of 300." width="800">
+  </a>
+  <br>
+  <sub><a href="https://cdn.jsdelivr.net/gh/MohitSAGAR11/Hierarchical-Navigable-Small-World-HSNW-@e2990888e621b89851d620cff92dd86db9251262/assets/demo.mp4"><b>Watch it with sound</b></a> (20 seconds)</sub>
+</p>
+
+Find the closest of 10,000 dots without checking all of them. HNSW links every dot to its neighbours and walks towards the target. Its trick is to stack sparser maps on top, so that the search starts with long jumps and ends with short steps.
+
+| 10,000 points in 2D, 300 searches | Dots checked per search | Found the closest |
+|---|---|---|
+| Check every dot | 10,000 | 100% |
+| One map, 16 nearest neighbours each | 496.9 | 99.7% |
+| One map, 16 random links each | 42.3 | 0.7% |
+| **Stacked maps (HNSW)** | **121.1** | **100%** |
+
+Two dimensions are the easy case. Real embeddings have hundreds, and there the search has to keep several candidates open. In 64 dimensions, on 10,000 vectors, it finds the closest one 90.3% of the time after checking 1,449 ([section 7](#7-problem-you-cant-build-the-index-without-the-index)).
+
+## Try it
+
+```bash
+git clone https://github.com/MohitSAGAR11/Hierarchical-Navigable-Small-World-HSNW-.git
+cd Hierarchical-Navigable-Small-World-HSNW-
+pip install numpy
+python code/hier.py      # the comparison in the table above, in a few seconds
+```
+
+Each script in `code/` is short and stands alone. [Reproducing the numbers](#reproducing-the-numbers) says what each one shows.
+
+---
+
+# How I worked it out
 
 > **Note on the name:** it's **HNSW** — *Hierarchical Navigable Small World*. (This folder says HSNW; the literature says HNSW. Worth knowing when you go looking for papers.)
 
