@@ -27,20 +27,23 @@ Two dimensions are the easy case. Real embeddings have hundreds, and there the s
 git clone https://github.com/MohitSAGAR11/Hierarchical-Navigable-Small-World-HSNW-.git
 cd Hierarchical-Navigable-Small-World-HSNW-
 pip install numpy
-python code/hier.py      # the comparison in the table above, in a few seconds
+python code/hier.py          # the comparison in the table above, in a few seconds
+
+pip install numba
+python code/hnsw64_fast.py   # the full index in 64 dimensions, compiled
 ```
 
-Each script in `code/` is short and stands alone. [Reproducing the numbers](#reproducing-the-numbers) says what each one shows.
+You need Python 3. The eight scripts in `code/` are short, and each one stands alone. [Reproducing the numbers](#reproducing-the-numbers) says what each one shows and how to run it. [What the code leaves out](#what-the-code-leaves-out) lists its limits.
 
 ---
 
 # How I worked it out
 
-> **Note on the name:** it's **HNSW** — *Hierarchical Navigable Small World*. (This folder says HSNW; the literature says HNSW. Worth knowing when you go looking for papers.)
+> **Note on the name:** it's **HNSW** — *Hierarchical Navigable Small World*. (The name of this repository says HSNW; the literature says HNSW. Worth knowing when you go looking for papers.)
 
 This is the record of how I worked HNSW out from first principles — every piece of the algorithm arrived as the **answer to a failure I hit myself**. Read it in order. Each section is: *here's what broke → here's the fix → here's why the fix is obvious in hindsight.*
 
-Paper: Malkov & Yashunin, *"Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs"* (2016).
+Paper: Malkov & Yashunin, *"Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs"* (2016), [arXiv:1603.09320](https://arxiv.org/abs/1603.09320).
 
 ---
 
@@ -233,10 +236,10 @@ Distance gets **cut by a factor each hop** instead of reduced by a fixed 100 m. 
 | B: 16 random | 42.3 | **0.7%** | **23.45x** |
 | C: 8 local + 8 random | 151.6 | 79.0% | 1.92x |
 
-(A separate run measured **27.4 hops** average for design A on 10k points. Hop count grows like sqrt(N) in 2D — so roughly **1,000 hops at 10M**.)
+(`hier.py` prints this table. `graphs.py` counts hops instead, for other random queries: **27.4** on average for design A. Hop count grows like sqrt(N) in 2D — so roughly **1,000 hops at 10M**.)
 
 - **A: accurate, slow.** 99.7% correct, but sqrt(N) hops.
-- **B: fast, worthless.** Found the true NN 7 times in 1000, typically **24× too far**. The long links have no resolution.
+- **B: fast, worthless.** Found the true NN 7 times in 1000, and landed **23× too far** on average. The long links have no resolution.
 - **C: the mix beats both extremes** — 3× faster than A, still 79% correct.
 
 > **Long links buy speed. Short links buy accuracy. They compete for the same 16 edges.**
@@ -299,7 +302,7 @@ Same 16-edge budget, same queries:
 | C: 8 local + 8 random | 151.6 | 79.0% | 1.92x |
 | **D: hierarchy** | **121.1** | **100.0%** | **1.00x** |
 
-4× cheaper than local-only **and** exact on every query. Not a better point on the trade-off curve — a strictly better structure. This is why HNSW is the default in Faiss, pgvector, Qdrant, Weaviate, Milvus and Lucene.
+4× cheaper than local-only **and** exact on every query. Not a better point on the trade-off curve — a strictly better structure. This is why Faiss, pgvector, Qdrant, Weaviate, Milvus and Lucene all offer HNSW.
 
 Layer sizes it produced: `10000, 569, 29, 3, 1` — each ~1/16 of the one below. So depth is `log_M(N)`: about 6 layers for 10M nodes.
 
@@ -312,7 +315,7 @@ Both finish by running greedy on the **identical** layer-0 graph. The only diffe
 > **Every hop is a chance to fail.** Greedy gets trapped when it lands on a node whose neighbours all point away from q — a dice roll, taken fresh at each step.
 >
 > - **A** walks ~27 hops across unknown territory. 27 dice rolls. Some queries lose.
-> - **D** arrives at layer 0 already standing next to the answer. 1–3 hops. Almost nothing loses.
+> - **D** arrives at layer 0 already standing next to the answer. Usually 1–3 hops. Almost nothing loses.
 
 The upper layers don't do *more careful* work — they do **coarse work that can't go badly wrong**, because at that scale being slightly off doesn't matter. Then layer 0 does precise work over a very short distance. **Risk accumulates with path length; the hierarchy makes the risky part short.**
 
@@ -403,6 +406,8 @@ Two details that matter:
 - **Bidirectional links** — the new node points to them *and* they point back, otherwise nobody could ever find the newcomer.
 - **Degree cap** — because of that back-linking, a popular node's edge list would grow without bound. Cap is `M` in upper layers, `2M` in layer 0 (layer 0 does the precision work, so it gets the richer budget).
 
+`hnsw.py`, `hnsw64.py` and `hnsw64_fast.py` simply keep the `M` closest, both when linking and when pruning. [Section 8](#8-problem-keep-the-m-closest-destroys-the-graph) shows where that fails.
+
 ### Which layer? A coin flip, with no knowledge of N
 
 ```
@@ -418,11 +423,11 @@ Why not be clever and promote "important" nodes? Because the upper layers only n
 ### Measured — built incrementally, no brute force anywhere
 
 ```
-2D, 10,000 nodes:  layers = [10000, 613, 25, 3]   (= N / 16^L, as predicted)
+2D, 10,000 nodes:  layers = [10000, 613, 25, 3]   (about N / 16^L, as predicted)
 build cost = 4.67M dist comps   vs   50M for the brute-force build
 ```
 
-Recall in **2D** was 100% at every `efSearch`, including 1 — the patience dial did nothing. That's not HNSW being perfect, it's 2D being trivially easy. Same code in **64 dimensions**:
+Recall in **2D** was 100% at every `efSearch`, including 1 — the patience dial did nothing. That's not HNSW being perfect, it's 2D being trivially easy. Same code in **64 dimensions**, both with `M=16` and `efConstruction=100`:
 
 | efSearch | dist comps/query | recall@1 | avg error |
 |---|---|---|---|
@@ -479,7 +484,9 @@ accept candidate e  only if  e is closer to me than to anything already accepted
         the gap is never crossed        each edge owns a direction
 ```
 
-Each accepted edge casts a **shadow** over the region behind it, and later candidates in that shadow are skipped. Across an empty gap there is no shadow — nothing has been accepted in that direction — so **the first candidate across the gap is always accepted.** The bridge stops being a lucky accident; the rule manufactures it. (This makes the graph approximate a *relative neighbourhood graph* — the paper's actual justification.)
+Each accepted edge casts a **shadow** over the region behind it, and later candidates in that shadow are skipped. Across an empty gap there is no shadow — nothing has been accepted in that direction — so **`Z` accepts the first candidate across the gap.** The bridge stops being a lucky accident; the rule manufactures it. (This makes the graph approximate a *relative neighbourhood graph* — the paper's actual justification.)
+
+If too few candidates pass, `heur.py` fills the free places with the nearest ones it skipped. The paper calls this option `keepPrunedConnections`.
 
 ### Measured — clustered data, 64 dimensions, 25 clusters
 
@@ -514,6 +521,8 @@ Also note `avg err = 6.257x` for naive at `ef=1`. It isn't returning a slightly 
 
 `efSearch` being a pure query-time dial is why HNSW is pleasant in production: ship one index, dial recall at runtime, no rebuild.
 
+The indexes measured in sections 7, 8 and 13 were built with `M=16` and `efConstruction=100`.
+
 ## 10. Memory and deletes
 
 At `M=16`, layer 0 stores up to `2M=32` neighbour ids at 4 bytes = **~132 bytes/node** including upper layers.
@@ -541,6 +550,8 @@ SEARCH                  greedy (ef=1) from the top down          -- the launchpa
                         beam search (efSearch) at layer 0        -- the precision work
                         return the top k
 ```
+
+`heur.py` comes closest to this. Like the other scripts, it returns only the nearest vector and not the top `k`.
 
 Every line answers a failure from this document:
 
@@ -585,7 +596,7 @@ Cover the document and try these cold.
 | distances computed to build | 18.61M | 18.61M | same |
 | recall@1 at `efSearch=64` | 90.3% | 90.3% | same |
 
-Measured on one core of an i7-14700HX. The first run also spends about 10 seconds compiling.
+Measured on one core of an i7-14700HX. The first run also spends about 10 seconds compiling. `hnsw64.py` itself prints no times, only counts and recall.
 
 **None of the gain comes from doing less work.** Of the 10,658 neighbour lists, 10,656 come out identical. The other two differ because the squares are added in another order, and rounding settles a near-tie the other way.
 
@@ -598,15 +609,44 @@ Every measurement here came from from-scratch implementations, in `code/`:
 | file | what it shows |
 |---|---|
 | `conc.py` | distance concentration across dimensions (§1) |
-| `graphs.py` | local vs random vs mixed graphs, hop counts (§4) |
-| `hier.py` | the 4-way comparison including the hierarchy (§5) |
+| `graphs.py` | hop counts of local, random and mixed graphs (§4) |
+| `hier.py` | the 4-way comparison including the hierarchy (the table at the top, §4 and §5) |
 | `beam.py` | the `ef=1..4` sweep on the six-node trap (§6) |
 | `hnsw.py` | full incremental HNSW, 2D (§7) |
 | `hnsw64.py` | same, 64 dimensions — the real recall curve (§7) |
 | `hnsw64_fast.py` | the same index with compiled loops, needs `pip install numba` (§13) |
 | `heur.py` | naive vs diversity neighbour selection (§8) |
 
-```
+```bash
+pip install numpy            # for every script except beam.py, which needs nothing
+pip install numba            # for hnsw64_fast.py
+
+# these finish in seconds
+python code/beam.py
+python code/conc.py
+python code/graphs.py
+python code/hier.py
+
+# these build an index in plain Python and take longer, up to a few minutes
+python code/hnsw.py
 python code/hnsw64.py
-python code/heur.py
+python code/heur.py          # builds two, one for each rule
+
+# compiles once, then finishes in seconds
+python code/hnsw64_fast.py
 ```
+
+The scripts take no options. `N`, `M` and `EFC` (`efConstruction`) are set at the top of each file that uses them. The random seeds are fixed, so you should see the same distance counts and recall as in this document. Checked with Python 3.13, NumPy 2.3 and Numba 0.62.
+
+## What the code leaves out
+
+These scripts explain and measure the algorithm. They are not a library.
+
+- They index random vectors, print their measurements and exit. An index can't be saved, and your own vectors need a change to the script.
+- Apart from the six nodes of section 3, all data is random: uniform points, or 25 clusters in `heur.py`. No real embeddings were tested.
+- A search returns only the nearest vector.
+- Vectors can't be deleted or changed once they are in ([section 10](#10-memory-and-deletes) says why that is hard).
+- Only `heur.py` has the diversity rule from section 8.
+- Distance is always Euclidean. An index is built and searched on one core.
+- `hnsw64_fast.py` gives every node a full row of links in every layer. That is simple, but takes more memory than section 10 says.
+- There are no automated tests.
