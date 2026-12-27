@@ -20,6 +20,7 @@ Paper: Malkov & Yashunin, *"Efficient and robust approximate nearest neighbor se
 | 7 | Can't build the index without the index | **Bootstrap** + coin-flip levels |
 | 8 | Clustered data fragments into islands | **Diversity** neighbour selection |
 | 9–12 | — | Parameters, memory, deletes, recap, self-test |
+| 13 | Python needs a minute to index 10,000 vectors | **Compile the loops**, keep the algorithm |
 
 ---
 
@@ -535,9 +536,28 @@ Cover the document and try these cold.
 
 ---
 
+## 13. Where the time goes
+
+`hnsw64.py` computes 18.6 million distances to build its index and takes about a minute. That is 3.4 µs per distance, and nearly all of it is Python and NumPy call overhead. Compiled, the same step takes about 0.05 µs.
+
+`hnsw64_fast.py` is the same algorithm with its loops compiled by [Numba](https://numba.pydata.org/):
+
+| 10,000 vectors, 64 dimensions | `hnsw64.py` | `hnsw64_fast.py` | |
+|---|---|---|---|
+| build | 63.1 s | 1.0 s | **62x faster** |
+| search at `efSearch=64` | 4.79 ms | 0.08 ms | **60x faster** |
+| distances computed to build | 18.61M | 18.61M | same |
+| recall@1 at `efSearch=64` | 90.3% | 90.3% | same |
+
+Measured on one core of an i7-14700HX. The first run also spends about 10 seconds compiling.
+
+**None of the gain comes from doing less work.** Of the 10,658 neighbour lists, 10,656 come out identical. The other two differ because the squares are added in another order, and rounding settles a near-tie the other way.
+
+---
+
 ## Reproducing the numbers
 
-Every measurement here came from from-scratch NumPy implementations, in `code/`:
+Every measurement here came from from-scratch implementations, in `code/`:
 
 | file | what it shows |
 |---|---|
@@ -547,6 +567,7 @@ Every measurement here came from from-scratch NumPy implementations, in `code/`:
 | `beam.py` | the `ef=1..4` sweep on the six-node trap (§6) |
 | `hnsw.py` | full incremental HNSW, 2D (§7) |
 | `hnsw64.py` | same, 64 dimensions — the real recall curve (§7) |
+| `hnsw64_fast.py` | the same index with compiled loops, needs `pip install numba` (§13) |
 | `heur.py` | naive vs diversity neighbour selection (§8) |
 
 ```
